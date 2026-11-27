@@ -34,16 +34,16 @@ function isValidUrl(str) {
 
 function buildStreamControlPayload({ streamUrl, youtubeUrl, title = "Media", voiceChannelId = VOICE_CHANNEL_ID }) {
   const targetUrl = streamUrl || youtubeUrl || "";
-  const isCinejoy = targetUrl.toLowerCase().includes("cinejoy");
+  const is7Movies = targetUrl.toLowerCase().includes("7movies");
 
   let desc =
     `• **Playing:** **${title}**\n` +
-    `• **Platform:** Cinejoy\n` +
+    `• **Platform:** 7Movies (7movies.ws)\n` +
     `• **Voice Channel:** <#${voiceChannelId}>\n` +
     `• **Quality:** 480p 24 FPS (Smooth Playback)\n` +
     `• **Status:** Active & streaming in full screen`;
 
-  if (!isCinejoy && targetUrl) {
+  if (!is7Movies && targetUrl) {
     desc =
       `• **Playing:** **${title}**\n` +
       `• **Source:** <${targetUrl}>\n` +
@@ -202,7 +202,7 @@ async function launchStreamProcess(streamUrl, title = "Movie", targetVoiceId = n
 module.exports = {
   name: "stream",
   aliases: ["ytstream", "streamyt", "playvideo", "playmovie", "watch"],
-  description: "Stream a Cinejoy movie or video into voice channel",
+  description: "Stream a 7Movies title or video into voice channel",
   activeStreams,
   buildStreamControlPayload,
   buildStreamControlComponents,
@@ -233,11 +233,13 @@ module.exports = {
     // 2. No arguments -> show help
     if (!input) {
       const helpText =
-        "𝜗𝜚 **Cinejoy Voice Streamer**\n" +
-        "♡ Stream any Cinejoy title directly into voice in full screen.\n" +
+        "𝜗𝜚 **7Movies Voice Streamer**\n" +
+        "♡ Stream movies & TV episodes directly from 7movies.ws into voice in full screen.\n" +
         "• **Search & Stream:** `.movie <name>` (gives stream buttons!)\n" +
-        "• **Direct TMDB ID Stream:** `.stream <tmdb_id>` (e.g. `.stream 969681`)\n" +
-        "• **Direct URL Stream:** `.stream <url>`\n" +
+        "• **Stream Movie:** `.stream <movie_name>` or `.stream <tmdb_id>`\n" +
+        "• **Stream TV Episode:** `.stream <show_name> s<season> e<episode>` (e.g. `.stream breaking bad s1 e2`)\n" +
+        "• **Direct TMDB ID Episode:** `.stream <tmdb_id> s<season> e<episode>` (e.g. `.stream 1396 s1 e2`)\n" +
+        "• **Direct URL:** `.stream <7movies_url>`\n" +
         "• **Stop Stream:** `.stream stop`";
 
       try {
@@ -256,34 +258,82 @@ module.exports = {
     const targetVoiceId = message.member?.voice?.channelId || VOICE_CHANNEL_ID;
     const targetGuildId = message.guild?.id || GUILD_ID;
 
-    // 3. Numeric TMDB ID -> Cinejoy
-    if (/^\d+$/.test(input)) {
-      streamUrl = `https://cinejoy.pk/watch/movie/${input}`;
-      mediaTitle = `TMDB #${input}`;
-    }
-    // 4. URL
-    else if (isValidUrl(input)) {
-      streamUrl = input;
+    // 3. Direct URL handling
+    if (isValidUrl(input)) {
+      let parsedUrl = input;
+      // If user passed a 7movies movie URL without /watch
+      if (/^https?:\/\/7movies\.ws\/movie\/(\d+)\/?$/i.test(parsedUrl)) {
+        const match = parsedUrl.match(/^https?:\/\/7movies\.ws\/movie\/(\d+)/i);
+        parsedUrl = `https://7movies.ws/movie/${match[1]}/watch`;
+      }
+      // If user passed a 7movies tv URL without /watch
+      else if (/^https?:\/\/7movies\.ws\/tv\/(\d+)\/?$/i.test(parsedUrl)) {
+        const match = parsedUrl.match(/^https?:\/\/7movies\.ws\/tv\/(\d+)/i);
+        parsedUrl = `https://7movies.ws/tv/${match[1]}/watch?season=1&episode=1`;
+      }
+      streamUrl = parsedUrl;
       mediaTitle = "Stream Media";
-    }
-    // 5. Search query -> Cinejoy
-    else {
-      try {
-        const { searchTMDB } = require("./movie");
-        const results = await searchTMDB(input);
-        if (results && results.length > 0) {
-          const top = results[0];
-          const type = top.media_type === "tv" ? "tv" : "movie";
-          streamUrl =
-            type === "tv"
-              ? `https://cinejoy.pk/watch/tv/${top.id}/1/1`
-              : `https://cinejoy.pk/watch/movie/${top.id}`;
-          mediaTitle = `${top.title || top.name || "Media"} (#${top.id})`;
-        }
-      } catch (_) {}
+    } else {
+      const { searchTMDB, verify7Movies } = require("./movie");
 
-      if (!streamUrl) {
-        streamUrl = `https://cinejoy.pk/watch/movie/${encodeURIComponent(input)}`;
+      // Check if season & episode is specified in input: e.g. "s1 e2", "season 1 episode 2", "s01e02"
+      const epMatch = input.match(/\b(?:s|season\s*)(\d+)\s*(?:e|ep|episode\s*)(\d+)\b/i);
+      const season = epMatch ? parseInt(epMatch[1], 10) : null;
+      const episode = epMatch ? parseInt(epMatch[2], 10) : null;
+      const cleanInput = input.replace(/\b(?:s|season\s*)\d+\s*(?:e|ep|episode\s*)\d+\b/gi, "").trim();
+
+      // 4. Purely numeric TMDB ID
+      if (/^\d+$/.test(cleanInput)) {
+        const tmdbId = cleanInput;
+        if (season !== null && episode !== null) {
+          streamUrl = `https://7movies.ws/tv/${tmdbId}/watch?season=${season}&episode=${episode}`;
+          mediaTitle = `TV #${tmdbId} (S${season} E${episode})`;
+        } else {
+          // Check if it's TV on 7movies, otherwise treat as movie
+          const isTv = await verify7Movies("tv", tmdbId);
+          if (isTv) {
+            streamUrl = `https://7movies.ws/tv/${tmdbId}/watch?season=1&episode=1`;
+            mediaTitle = `TV #${tmdbId} (S1 E1)`;
+          } else {
+            streamUrl = `https://7movies.ws/movie/${tmdbId}/watch`;
+            mediaTitle = `Movie #${tmdbId}`;
+          }
+        }
+      }
+      // 5. Search query (with or without season & episode)
+      else {
+        const queryToSearch = cleanInput || input;
+        try {
+          const results = await searchTMDB(queryToSearch);
+          if (results && results.length > 0) {
+            if (season !== null && episode !== null) {
+              // User asked for specific season/episode: find first TV match, or fallback to first match
+              const tvItem = results.find((r) => r.media_type === "tv") || results[0];
+              streamUrl = `https://7movies.ws/tv/${tvItem.id}/watch?season=${season}&episode=${episode}`;
+              mediaTitle = `${tvItem.title || tvItem.name || "Show"} (S${season} E${episode})`;
+            } else {
+              const top = results[0];
+              if (top.media_type === "tv") {
+                streamUrl = `https://7movies.ws/tv/${top.id}/watch?season=1&episode=1`;
+                mediaTitle = `${top.name || top.title || "Show"} (S1 E1)`;
+              } else {
+                streamUrl = `https://7movies.ws/movie/${top.id}/watch`;
+                const yr = (top.release_date || "").slice(0, 4);
+                mediaTitle = `${top.title || top.name || "Movie"}${yr ? ` (${yr})` : ""}`;
+              }
+            }
+          }
+        } catch (_) {}
+
+        if (!streamUrl) {
+          if (season !== null && episode !== null) {
+            streamUrl = `https://7movies.ws/tv/${encodeURIComponent(cleanInput)}/watch?season=${season}&episode=${episode}`;
+            mediaTitle = `${cleanInput} (S${season} E${episode})`;
+          } else {
+            streamUrl = `https://7movies.ws/movie/${encodeURIComponent(input)}/watch`;
+            mediaTitle = input;
+          }
+        }
       }
     }
 
@@ -298,7 +348,7 @@ module.exports = {
         allowedMentions: NO_MENTIONS,
       });
     } catch (_) {
-      const fallbackContent = `✦ **Starting Stream...**\n• Title: **${mediaTitle}**\n• Source: Cinejoy\n• Voice: <#${targetVoiceId}>\n-# Click Stop or use .stream stop to end.`;
+      const fallbackContent = `✦ **Starting Stream...**\n• Title: **${mediaTitle}**\n• Source: 7Movies\n• Voice: <#${targetVoiceId}>\n-# Click Stop or use .stream stop to end.`;
       await message.reply({
         content: fallbackContent,
         allowedMentions: NO_MENTIONS,

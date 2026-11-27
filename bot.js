@@ -114,21 +114,36 @@ client.on(Events.InteractionCreate, async (interaction) => {
     return;
   }
 
-  // 2. Stream Movie/Show button (Cinejoy exclusively)
-  if (customId.startsWith("btn_stream_movie:")) {
+  // 2. Stream Movie/Show button (7movies.ws)
+  if (customId.startsWith("btn_stream_movie:") || customId.startsWith("btn_stream_tv:")) {
     const { launchStreamProcess, buildStreamControlPayload } = require("./commands/stream");
-    const parts = customId.split(":");
-    const mediaType = parts[1] || "movie";
-    const tmdbId = parts[2];
+    let mediaType = "movie";
+    let tmdbId = "";
+    let season = 1;
+    let episode = 1;
+
+    if (customId.startsWith("btn_stream_tv:")) {
+      const parts = customId.split(":");
+      mediaType = "tv";
+      tmdbId = parts[1];
+      season = parseInt(parts[2], 10) || 1;
+      episode = parseInt(parts[3], 10) || 1;
+    } else {
+      const parts = customId.split(":");
+      mediaType = parts[1] || "movie";
+      tmdbId = parts[2];
+      season = parseInt(parts[3], 10) || 1;
+      episode = parseInt(parts[4], 10) || 1;
+    }
 
     const streamUrl =
       mediaType === "tv"
-        ? `https://cinejoy.pk/watch/tv/${tmdbId}/1/1`
-        : `https://cinejoy.pk/watch/movie/${tmdbId}`;
+        ? `https://7movies.ws/tv/${tmdbId}/watch?season=${season}&episode=${episode}`
+        : `https://7movies.ws/movie/${tmdbId}/watch`;
 
     const voiceChannelId = interaction.member?.voice?.channelId || VOICE_CHANNEL_ID;
     const guildId = interaction.guildId || GUILD_ID;
-    const mediaTitle = `TMDB #${tmdbId}`;
+    const mediaTitle = mediaType === "tv" ? `TV #${tmdbId} (S${season} E${episode})` : `Movie #${tmdbId}`;
 
     await interaction.deferReply().catch(() => {});
 

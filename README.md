@@ -59,10 +59,12 @@
 
 | Command | Syntax Example | Description |
 |:---|:---|:---|
-| `.movie` | `.movie spiderman` | Searches TMDB and displays interactive cards with one-click **Stream** buttons. |
-| `.stream` | `.stream 969681` | Streams directly by TMDB movie or TV series numeric ID. |
-| `.stream` | `.stream <url>` | Streams any custom video link (YouTube, Cinejoy, HTML5 player). |
-| `.stream` | `.stream breaking bad` | Searches for title and immediately streams the top match in voice. |
+| `.movie` | `.movie spiderman` | Searches 7Movies & TMDB, verifying presence and displaying interactive cards with one-click **Stream** buttons. |
+| `.stream` | `.stream 381288` | Streams directly by TMDB movie or TV series numeric ID. |
+| `.stream` | `.stream breaking bad s1 e2` | Streams a specific TV series season and episode directly on 7Movies. |
+| `.stream` | `.stream 1396 s1 e2` | Streams a specific episode using TMDB TV ID with season and episode numbers. |
+| `.stream` | `.stream <url>` | Streams any custom video link or direct 7Movies URL (`7movies.ws`). |
+| `.stream` | `.stream split` | Searches for title and immediately streams the top verified match in voice. |
 | `.stream stop` | `.stream stop` | Cleanly leaves voice channel, closes the browser instance, and frees system resources. |
 | `.help` | `.help` | Displays the interactive Components V2 commands menu. |
 
