@@ -23,10 +23,10 @@ module.exports = {
       .addTextDisplayComponents(
         new TextDisplayBuilder().setContent(
           "♡ **Media & Voice Stream**\n" +
-          `• \`${PREFIX}movie <name>\` (\`.tmdb\`) — search movie/show on 7Movies to get verified stream buttons\n` +
+          `• \`${PREFIX}movie <name>\` (\`.tmdb\`) — search movie/show on Vumeto to get verified stream buttons\n` +
           `• \`${PREFIX}stream <name|id>\` — stream movie or show directly in voice channel\n` +
           `• \`${PREFIX}stream <name|id> s<season> e<episode>\` — stream specific TV episode (e.g. \`${PREFIX}stream 1396 s1 e2\`)\n` +
-          `• \`${PREFIX}stream <url>\` — stream 7Movies or custom video link in voice\n` +
+          `• \`${PREFIX}stream <url>\` — stream Vumeto or custom video link in voice\n` +
           `• \`${PREFIX}stream stop\` — disconnect from voice and close browser\n` +
           `• \`${PREFIX}help\` — view this command reference`
         )

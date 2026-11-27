@@ -69,36 +69,60 @@ function getProxyList() {
 }
 
 /**
- * Verify whether a movie or TV show actually exists on 7movies.ws
+ * Verify whether a movie or TV show actually exists on Vumeto (vumeto.live)
  * @param {"movie" | "tv"} type
  * @param {string|number} id - TMDB ID
  * @returns {Promise<boolean>}
  */
-async function verify7Movies(type, id) {
+async function verifyVumeto(type, id) {
   const mediaType = type === "tv" ? "tv" : "movie";
-  const url = `https://7movies.ws/${mediaType}/${id}`;
+  const url = `https://vumeto.live/api/title?id=${id}&type=${mediaType}`;
   try {
     const res = await fetch(url, {
       headers: { "User-Agent": "Mozilla/5.0" },
-      signal: AbortSignal.timeout(4500),
+      signal: AbortSignal.timeout(4000),
     });
-    if (!res.ok) return false;
-    const text = await res.text();
-    if (text.includes("Title not found") || text.includes("<title>404")) {
-      return false;
+    if (res.status === 200) {
+      const data = await res.json().catch(() => ({}));
+      return !!data.item;
     }
-    return text.includes("— Watch on 7Movies");
+    return false;
   } catch (_) {
     return false;
   }
 }
 
 /**
- * Fetch detailed TV series information (seasons & episodes) from TMDB
+ * Fetch detailed TV series information (seasons & episodes) from Vumeto or TMDB
  * @param {string|number} tvId
  * @returns {Promise<Object|null>}
  */
 async function getTvDetails(tvId) {
+  // 1. Try Vumeto API first
+  try {
+    const url = `https://vumeto.live/api/title?id=${tvId}&type=tv`;
+    const res = await fetch(url, {
+      headers: { "User-Agent": "Mozilla/5.0" },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.item) {
+        return {
+          name: data.item.title,
+          number_of_seasons: data.item.seasonCount || (data.item.seasons ? data.item.seasons.length : 0),
+          number_of_episodes: data.item.episodes || 0,
+          seasons: (data.item.seasons || []).map((s) => ({
+            season_number: s.number,
+            name: s.name,
+            episode_count: s.count,
+          })),
+        };
+      }
+    }
+  } catch (_) {}
+
+  // 2. Fallback to TMDB API
   const url = `https://api.themoviedb.org/3/tv/${tvId}?api_key=${TMDB_API_KEY}`;
   try {
     const res = await fetch(url, {
@@ -114,49 +138,77 @@ async function getTvDetails(tvId) {
 }
 
 /**
- * Search TMDB and filter ONLY results present on 7movies.ws
+ * Search Vumeto catalog and TMDB, returning ONLY verified titles available on Vumeto
  */
-async function searchTMDB(query) {
+async function searchVumeto(query) {
   const clean = query.replace(/^search\s+/i, "").trim();
   if (!clean) return [];
 
-  const url = `https://api.themoviedb.org/3/search/multi?query=${encodeURIComponent(clean)}&api_key=${TMDB_API_KEY}&include_adult=false`;
-
-  let rawResults = [];
-
-  // 1. Direct fetch bypassing ISP DNS via Cloudflare/Google DNS
+  // 1. Search directly via Vumeto's fast API
   try {
-    const res = await fetch(url, {
+    const vumetoUrl = `https://vumeto.live/api/search?q=${encodeURIComponent(clean)}`;
+    const res = await fetch(vumetoUrl, {
+      headers: { "User-Agent": "Mozilla/5.0" },
+      signal: AbortSignal.timeout(4500),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data.items) && data.items.length > 0) {
+        return data.items.map((i) => ({
+          id: i.id,
+          media_type: i.type === "tv" ? "tv" : "movie",
+          title: i.title,
+          name: i.title,
+          release_date: i.date || i.year,
+          first_air_date: i.date || i.year,
+          vote_average: i.rating ? Number(i.rating) : 0,
+          overview: i.overview || "No overview available.",
+          poster_path: i.poster && i.poster.startsWith("http")
+            ? i.poster
+            : (i.poster ? `https://image.tmdb.org/t/p/w500${i.poster}` : null),
+          seasons: i.seasons || [],
+          seasonCount: i.seasonCount || 0,
+          episodes: i.episodes || 0,
+        }));
+      }
+    }
+  } catch (_) {}
+
+  // 2. Fallback: Search TMDB and verify against Vumeto
+  const tmdbUrl = `https://api.themoviedb.org/3/search/multi?query=${encodeURIComponent(clean)}&api_key=${TMDB_API_KEY}&include_adult=false`;
+  let rawTmdb = [];
+
+  try {
+    const res = await fetch(tmdbUrl, {
       dispatcher: secureDnsAgent,
       headers: { "User-Agent": "Mozilla/5.0" },
       signal: AbortSignal.timeout(5000),
     });
     if (res && res.ok) {
       const data = await res.json().catch(() => ({}));
-      rawResults = (data.results || []).filter(
+      rawTmdb = (data.results || []).filter(
         (item) => item.media_type === "movie" || item.media_type === "tv"
       );
     }
   } catch (_) {}
 
-  // 2. Fallback: Proxy candidate
-  if (rawResults.length === 0) {
+  if (rawTmdb.length === 0) {
     const proxyList = getProxyList();
     if (proxyList.length > 0) {
       const candidates = [activeProxyUrl || proxyList[0], ...proxyList.filter((p) => p !== activeProxyUrl)];
       for (const proxy of candidates) {
         try {
-          const res = await fetch(url, {
+          const res = await fetch(tmdbUrl, {
             dispatcher: new ProxyAgent(proxy),
             headers: { "User-Agent": "Mozilla/5.0" },
             signal: AbortSignal.timeout(4000),
           });
           if (res && res.ok) {
             const data = await res.json().catch(() => ({}));
-            rawResults = (data.results || []).filter(
+            rawTmdb = (data.results || []).filter(
               (item) => item.media_type === "movie" || item.media_type === "tv"
             );
-            if (rawResults.length > 0) {
+            if (rawTmdb.length > 0) {
               activeProxyUrl = proxy;
               break;
             }
@@ -166,28 +218,16 @@ async function searchTMDB(query) {
     }
   }
 
-  // 3. Fallback: Standard fetch
-  if (rawResults.length === 0) {
-    try {
-      const res = await fetch(url, {
-        headers: { "User-Agent": "Mozilla/5.0" },
-        signal: AbortSignal.timeout(4000),
-      });
-      if (res && res.ok) {
-        const data = await res.json().catch(() => ({}));
-        rawResults = (data.results || []).filter(
-          (item) => item.media_type === "movie" || item.media_type === "tv"
-        );
-      }
-    } catch (_) {}
-  }
+  if (rawTmdb.length === 0) return [];
 
-  if (rawResults.length === 0) return [];
-
-  // Concurrently verify candidate presence on 7movies.ws
-  const verificationPromises = rawResults.slice(0, 8).map(async (item) => {
-    const verified = await verify7Movies(item.media_type, item.id);
-    return verified ? item : null;
+  // Verify TMDB candidates against Vumeto
+  const verificationPromises = rawTmdb.slice(0, 8).map(async (item) => {
+    const verified = await verifyVumeto(item.media_type, item.id);
+    if (!verified) return null;
+    return {
+      ...item,
+      poster_path: item.poster_path ? `https://image.tmdb.org/t/p/w500${item.poster_path}` : null,
+    };
   });
 
   const verifiedItems = await Promise.all(verificationPromises);
@@ -197,20 +237,22 @@ async function searchTMDB(query) {
 module.exports = {
   name: "movie",
   aliases: ["tmdb", "film", "show"],
-  description: "Search movies & TV shows on 7movies.ws and stream them in voice",
+  description: "Search movies & TV shows on Vumeto (vumeto.live) and stream them in voice",
   guildOnly: false,
-  verify7Movies,
+  verifyVumeto,
+  verify7Movies: verifyVumeto, // backwards compatibility
   getTvDetails,
-  searchTMDB,
+  searchVumeto,
+  searchTMDB: searchVumeto, // backwards compatibility
   async execute(message, args) {
     const rawQuery = args.join(" ").trim();
     if (!rawQuery) {
       const helpMsg =
-        "𝜗𝜚 **7Movies Search & Stream**\n" +
-        "♡ Search any verified movie or TV series on 7Movies to stream in voice.\n" +
+        "𝜗𝜚 **Vumeto Search & Stream**\n" +
+        "♡ Search any verified movie or TV series on Vumeto to stream in voice.\n" +
         "• **Usage:** `.movie <name>` or `.movie search <name>`\n" +
         "• **Stream Episodes:** `.stream <id> s<season> e<episode>`\n" +
-        "-# Example: `.movie split` or `.movie breaking bad`";
+        "-# Examples: `.movie inception`, `.movie avengers`, `.movie breaking bad`";
 
       try {
         const container = new ContainerBuilder()
@@ -222,12 +264,12 @@ module.exports = {
       return;
     }
 
-    const results = await searchTMDB(rawQuery);
+    const results = await searchVumeto(rawQuery);
 
     if (results.length === 0) {
       const notFoundMsg =
-        `✗ **No verified movies or TV shows found on 7Movies matching** \`${rawQuery}\`\n` +
-        `-# Only titles currently available on 7movies.ws are shown. Please check spelling.`;
+        `✗ **No verified movies or TV shows found on Vumeto matching** \`${rawQuery}\`\n` +
+        `-# Only titles currently available on vumeto.live are shown. Please check spelling.`;
 
       try {
         const container = new ContainerBuilder()
@@ -245,12 +287,12 @@ module.exports = {
     const topType = top.media_type === "tv" ? "tv" : "movie";
     const topTypeLabel = top.media_type === "tv" ? "TV Series" : "Movie";
     const rawDate = top.release_date || top.first_air_date || "";
-    const topYear = rawDate ? rawDate.slice(0, 4) : "—";
-    const topRating = top.vote_average ? `${top.vote_average.toFixed(1)}/10` : "No rating";
+    const topYear = typeof rawDate === "string" && rawDate ? rawDate.slice(0, 4) : "—";
+    const topRating = top.vote_average ? `${Number(top.vote_average).toFixed(1)}/10` : "No rating";
     const topOverview = top.overview
       ? (top.overview.length > 220 ? top.overview.slice(0, 217) + "..." : top.overview)
       : "No overview available.";
-    const posterUrl = top.poster_path ? `https://image.tmdb.org/t/p/w500${top.poster_path}` : null;
+    const posterUrl = top.poster_path;
 
     // If TV show, fetch season and episode details
     let tvInfo = null;
@@ -340,7 +382,7 @@ module.exports = {
         container
           .addSeparatorComponents(new SeparatorBuilder())
           .addTextDisplayComponents(
-            new TextDisplayBuilder().setContent("✦ **Similar Matches on 7Movies**")
+            new TextDisplayBuilder().setContent("✦ **Similar Matches on Vumeto**")
           );
 
         for (const s of similar) {
@@ -349,9 +391,9 @@ module.exports = {
           const sType = s.media_type === "tv" ? "tv" : "movie";
           const sTypeLabel = s.media_type === "tv" ? "TV Series" : "Movie";
           const sDate = s.release_date || s.first_air_date || "";
-          const sYear = sDate ? sDate.slice(0, 4) : "—";
-          const sRating = s.vote_average ? `${s.vote_average.toFixed(1)}/10` : "";
-          const sPoster = s.poster_path ? `https://image.tmdb.org/t/p/w500${s.poster_path}` : null;
+          const sYear = typeof sDate === "string" && sDate ? sDate.slice(0, 4) : "—";
+          const sRating = s.vote_average ? `${Number(s.vote_average).toFixed(1)}/10` : "";
+          const sPoster = s.poster_path;
           const sOverview = s.overview
             ? (s.overview.length > 120 ? s.overview.slice(0, 117) + "..." : s.overview)
             : null;
@@ -399,8 +441,8 @@ module.exports = {
 
       const footerText =
         topType === "tv"
-          ? `-# 𝜗𝜚 Stream any episode: .stream ${topId} s<season> e<episode> (e.g. .stream ${topId} s1 e2)  ·  Query: "${rawQuery}"`
-          : `-# 𝜗𝜚 Click any Stream button above to broadcast in voice  ·  Query: "${rawQuery}"`;
+          ? `-# 𝜗𝜚 Stream any episode: .stream ${topId} s<season> e<episode> (e.g. .stream ${topId} s1 e2)  ·  Platform: Vumeto`
+          : `-# 𝜗𝜚 Click any Stream button above to broadcast in voice  ·  Platform: Vumeto`;
 
       container
         .addSeparatorComponents(new SeparatorBuilder())

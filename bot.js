@@ -114,7 +114,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
     return;
   }
 
-  // 2. Stream Movie/Show button (7movies.ws)
+  // 2. Stream Movie/Show button (Vumeto)
   if (customId.startsWith("btn_stream_movie:") || customId.startsWith("btn_stream_tv:")) {
     const { launchStreamProcess, buildStreamControlPayload } = require("./commands/stream");
     let mediaType = "movie";
@@ -138,8 +138,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
 
     const streamUrl =
       mediaType === "tv"
-        ? `https://7movies.ws/tv/${tmdbId}/watch?season=${season}&episode=${episode}`
-        : `https://7movies.ws/movie/${tmdbId}/watch`;
+        ? `https://vumeto.live/#/watch/movies/${tmdbId}?type=tv&season=${season}&episode=${episode}`
+        : `https://vumeto.live/#/watch/movies/${tmdbId}?type=movie&season=1&episode=1`;
 
     const voiceChannelId = interaction.member?.voice?.channelId || VOICE_CHANNEL_ID;
     const guildId = interaction.guildId || GUILD_ID;

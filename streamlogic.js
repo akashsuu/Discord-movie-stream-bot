@@ -2,7 +2,7 @@
  * Discord Automated Media Streamer - Playwright Headed Mode
  * Cross-Platform: Windows (10/11) & Linux VPS (Ubuntu/Debian ARM64/x86_64)
  * Resolution: 854x480 (480p 24 FPS - Maximum CPU Optimization & 100% Fullscreen)
- * Platform: 7Movies & Universal HTML5 Video
+ * Platform: Vumeto & Universal HTML5 Video
  */
 
 const { chromium } = require("playwright");
@@ -21,7 +21,7 @@ const {
   maskSecret,
 } = require("./config");
 
-const DEFAULT_STREAM_URL = "https://7movies.ws/movie/381288/watch";
+const DEFAULT_STREAM_URL = "https://vumeto.live/#/watch/movies/299536?type=movie&season=1&episode=1";
 const PID_FILE = path.resolve(__dirname, "streamer.pid");
 const IS_WIN = process.platform === "win32";
 
@@ -228,7 +228,7 @@ async function prepareStreamTab(page, streamUrl) {
           display: none !important;
           visibility: hidden !important;
         }
-        video, iframe, .html5-video-player, .video-js, .plyr, #player, .player, [class*="player"] {
+        #watch-frame, video, iframe, .html5-video-player, .video-js, .plyr, #player, .player, [class*="player"] {
           position: fixed !important;
           top: 0 !important;
           left: 0 !important;
@@ -257,7 +257,7 @@ async function prepareStreamTab(page, streamUrl) {
   });
 
   // Automated playback activation loop & fullscreen trigger
-  console.log("[*] Initializing automated 7Movies video playback & fullscreen...");
+  console.log("[*] Initializing automated Vumeto video playback & fullscreen...");
   let isPlaying = false;
 
   for (let s = 1; s <= 12; s++) {
@@ -318,8 +318,41 @@ async function prepareStreamTab(page, streamUrl) {
       return { hasVideos: videos.length > 0, isPlaying: active, currentTime: currTime };
     });
 
+    // Also inspect child frames (e.g. Vumeto's player.vumeto.live iframe)
+    for (const f of page.frames()) {
+      try {
+        const frameRes = await f.evaluate(() => {
+          const bigBtn = document.querySelector("button.big") || document.querySelector(".big") || document.querySelector("button.pp");
+          if (bigBtn) {
+            try { bigBtn.click(); } catch (_) {}
+          }
+          const videos = document.querySelectorAll("video");
+          let act = false;
+          let ct = 0;
+          videos.forEach((v) => {
+            v.muted = false;
+            if (v.paused) {
+              v.play().catch(() => {
+                v.muted = true;
+                v.play().then(() => { v.muted = false; }).catch(() => {});
+              });
+            }
+            if (!v.paused && v.currentTime > 0) {
+              act = true;
+              ct = v.currentTime;
+            }
+          });
+          return { isPlaying: act, currentTime: ct };
+        });
+        if (frameRes && frameRes.isPlaying) {
+          res.isPlaying = true;
+          res.currentTime = frameRes.currentTime;
+        }
+      } catch (_) {}
+    }
+
     if (res.isPlaying && res.currentTime > 0.2) {
-      console.log(`[+] 7Movies playback active at ${res.currentTime.toFixed(1)}s!`);
+      console.log(`[+] Vumeto playback active at ${res.currentTime.toFixed(1)}s!`);
       isPlaying = true;
       break;
     }
@@ -329,7 +362,7 @@ async function prepareStreamTab(page, streamUrl) {
   await page.mouse.move(854, 480).catch(() => {});
 
   if (!isPlaying) {
-    console.log("[*] 7Movies player initialized in borderless mode.");
+    console.log("[*] Vumeto player initialized in borderless mode.");
   }
 }
 
@@ -491,7 +524,7 @@ async function startDiscord(token, guildId, channelId, streamUrl) {
   if (activeDisplay) process.env.DISPLAY = activeDisplay;
 
   console.log("====================================================");
-  console.log("  Discord Media Streamer (480p 24 FPS - 7Movies)");
+  console.log("  Discord Media Streamer (480p 24 FPS - Vumeto)");
   console.log(`  100% Fullscreen Mode [${IS_WIN ? "Windows" : "Linux VPS"}]`);
   console.log("====================================================");
   console.log(`[*] Platform: ${process.platform} (${process.arch})`);
@@ -740,7 +773,7 @@ async function startDiscord(token, guildId, channelId, streamUrl) {
   await streamPage.bringToFront();
   await streamPage.evaluate(() => window.focus());
   await streamPage.mouse.move(854, 480);
-  console.log("[+] 7Movies media stream is LIVE in 100% FULLSCREEN! (480p 24 FPS - CPU Optimized)");
+  console.log("[+] Vumeto media stream is LIVE in 100% FULLSCREEN! (480p 24 FPS - CPU Optimized)");
 
   async function cleanup() {
     try { if (fs.existsSync(PID_FILE)) fs.unlinkSync(PID_FILE); } catch (_) {}
