@@ -10,6 +10,7 @@ const path = require("path");
 const fs = require("fs");
 const { spawn, execSync } = require("child_process");
 const WebSocket = require("ws");
+const { fetch } = require("undici");
 const {
   USER_TOKEN: DEFAULT_TOKEN,
   GUILD_ID: DEFAULT_GUILD_ID,
@@ -501,6 +502,22 @@ async function startDiscord(token, guildId, channelId, streamUrl) {
   console.log(`[*] URL:      ${activeStreamUrl}`);
   console.log(`[*] Token:    ${maskSecret(cleanToken)}`);
 
+  // Pre-flight check user token validity
+  if (cleanToken) {
+    try {
+      const checkRes = await fetch("https://discord.com/api/v9/users/@me", {
+        headers: { Authorization: cleanToken },
+        signal: AbortSignal.timeout(4000),
+      });
+      if (checkRes.ok) {
+        const u = await checkRes.json();
+        console.log(`[+] User token verified for: ${u.username} (${u.id})`);
+      } else if (checkRes.status === 401) {
+        console.warn(`[!] WARNING: USER_TOKEN returned 401 Unauthorized (expired or invalid token)!`);
+      }
+    } catch (_) {}
+  }
+
   const bridge = createVirtualDisplayBridge(activeDisplay, 9092);
 
   // Maximum CPU-Optimized & 100% Fullscreen Chromium Launch Arguments
@@ -616,6 +633,15 @@ async function startDiscord(token, guildId, channelId, streamUrl) {
     }
   }, bridge.port);
 
+  // Pre-inject token into localStorage for all navigations
+  if (cleanToken) {
+    await context.addInitScript((tok) => {
+      try {
+        window.localStorage.setItem("token", JSON.stringify(tok));
+      } catch (_) {}
+    }, cleanToken);
+  }
+
   // Page 1: Movie (App Window)
   const pages = context.pages();
   const streamPage = pages[0] || (await context.newPage());
@@ -626,21 +652,57 @@ async function startDiscord(token, guildId, channelId, streamUrl) {
   const discordPage = await context.newPage();
   await discordPage.bringToFront();
 
-  await discordPage.goto("https://discord.com/login", { waitUntil: "domcontentloaded", timeout: 60000 });
-  await discordPage.evaluate((tok) => {
-    const iframe = document.createElement("iframe");
-    iframe.style.display = "none";
-    document.body.appendChild(iframe);
-    iframe.contentWindow.localStorage.setItem("token", JSON.stringify(tok));
-    try { window.localStorage.setItem("token", JSON.stringify(tok)); } catch (_) {}
-  }, cleanToken);
-
+  // Authenticate & connect to voice
   const voiceUrl = `https://discord.com/channels/${activeGuildId}/${activeChannelId}`;
+  console.log("[*] Checking Discord Web session...");
+  await discordPage.goto("https://discord.com/channels/@me", { waitUntil: "domcontentloaded", timeout: 60000 });
+  await discordPage.waitForTimeout(2500);
+
+  let isLoggedIn = !discordPage.url().includes("/login");
+
+  if (isLoggedIn) {
+    console.log("[+] Active Discord session detected in browser profile!");
+  } else if (cleanToken) {
+    console.log("[*] Session not detected. Logging in via token...");
+    await discordPage.goto("https://discord.com/login", { waitUntil: "domcontentloaded", timeout: 60000 });
+    await discordPage.waitForTimeout(1000);
+
+    await discordPage.evaluate((tok) => {
+      try {
+        const iframe = document.createElement("iframe");
+        document.body.appendChild(iframe);
+        iframe.contentWindow.localStorage.setItem("token", JSON.stringify(tok));
+        window.localStorage.setItem("token", JSON.stringify(tok));
+        setTimeout(() => {
+          window.location.href = "/channels/@me";
+        }, 800);
+      } catch (_) {}
+    }, cleanToken);
+
+    try {
+      await discordPage.waitForURL((url) => !url.pathname.includes("/login"), { timeout: 15000 });
+      console.log("[+] Token login succeeded!");
+      isLoggedIn = true;
+    } catch (_) {
+      isLoggedIn = !discordPage.url().includes("/login");
+    }
+  }
+
+  if (!isLoggedIn) {
+    console.warn("\n==================================================================");
+    console.warn("  [!] WARNING: Discord Web is not logged in!");
+    console.warn("  [!] The user token is invalid or expired (401 Unauthorized).");
+    console.warn("  [!] Fix 1: Update USER_TOKEN in .env with a fresh user token.");
+    console.warn("  [!] Fix 2: Run setup_login.bat (or npm run setup) to log in once.");
+    console.warn("==================================================================\n");
+  }
+
   console.log(`[*] Navigating to voice: ${voiceUrl}`);
   await discordPage.goto(voiceUrl, { waitUntil: "domcontentloaded", timeout: 60000 });
 
   // Connect to voice
   console.log("[*] Connecting to voice channel...");
+  let isConnectedToVoice = false;
   for (let attempt = 1; attempt <= 15; attempt++) {
     await new Promise((r) => setTimeout(r, 2000));
     const connected = await discordPage.evaluate((chId) => {
@@ -658,8 +720,17 @@ async function startDiscord(token, guildId, channelId, streamUrl) {
 
     if (connected === true) {
       console.log("[+] Connected to voice successfully!");
+      isConnectedToVoice = true;
       break;
     }
+  }
+
+  if (!isConnectedToVoice) {
+    throw new Error(
+      isLoggedIn
+        ? `Could not join voice channel <#${activeChannelId}>. Ensure user has permission to connect.`
+        : `Cannot join voice: Discord account is not logged in. Please provide a valid USER_TOKEN in .env or run setup_login.bat.`
+    );
   }
 
   // Start Screen Sharing
