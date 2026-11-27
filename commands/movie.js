@@ -9,13 +9,44 @@ const {
   ButtonStyle,
   MessageFlags,
 } = require("discord.js");
-const { fetch, ProxyAgent } = require("undici");
+const { fetch, Agent, ProxyAgent } = require("undici");
+const dns = require("dns");
 const fs = require("fs");
 const path = require("path");
 const { TMDB_API_KEY } = require("../config");
 
 const NO_MENTIONS = { parse: [], users: [], roles: [], repliedUser: false };
 const PROXIES_FILE = path.join(__dirname, "..", "data", "proxies.json");
+
+// Secure DNS Resolver to bypass ISP DNS poisoning/sinkholes (Jio, Airtel, etc.)
+const secureResolver = new dns.Resolver();
+try {
+  secureResolver.setServers(["1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"]);
+} catch (_) {}
+
+function dnsBypassLookup(hostname, options, callback) {
+  if (typeof options === "function") {
+    callback = options;
+    options = {};
+  }
+  if (hostname === "api.themoviedb.org") {
+    secureResolver.resolve4(hostname, (err, addresses) => {
+      if (!err && addresses && addresses.length > 0) {
+        if (options && options.all) {
+          return callback(null, addresses.map((ip) => ({ address: ip, family: 4 })));
+        }
+        return callback(null, addresses[0], 4);
+      }
+      dns.lookup(hostname, options, callback);
+    });
+  } else {
+    dns.lookup(hostname, options, callback);
+  }
+}
+
+const secureDnsAgent = new Agent({
+  connect: { lookup: dnsBypassLookup },
+});
 
 let activeProxyUrl = null;
 
@@ -43,34 +74,62 @@ async function searchTMDB(query) {
 
   const url = `https://api.themoviedb.org/3/search/multi?query=${encodeURIComponent(clean)}&api_key=${TMDB_API_KEY}&include_adult=false`;
 
+  // 1. First attempt: Direct fetch bypassing ISP DNS via Cloudflare/Google DNS
+  try {
+    const res = await fetch(url, {
+      dispatcher: secureDnsAgent,
+      headers: { "User-Agent": "Mozilla/5.0" },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (res && res.ok) {
+      const data = await res.json().catch(() => ({}));
+      const results = (data.results || []).filter(
+        (item) => item.media_type === "movie" || item.media_type === "tv"
+      );
+      if (results.length > 0) {
+        return results;
+      }
+    }
+  } catch (_) {}
+
+  // 2. Fallback: Configured proxies (if any)
   const proxyList = getProxyList();
-  const candidates = proxyList.length > 0
-    ? [activeProxyUrl || proxyList[0], ...proxyList.filter((p) => p !== activeProxyUrl), null]
-    : [null];
-
-  for (const proxy of candidates) {
-    try {
-      const fetchOpts = {
-        headers: { "User-Agent": "Mozilla/5.0" },
-        signal: AbortSignal.timeout(5000),
-      };
-      if (proxy) {
-        fetchOpts.dispatcher = new ProxyAgent(proxy);
-      }
-
-      const res = await fetch(url, fetchOpts);
-      if (res && res.ok) {
-        const data = await res.json().catch(() => ({}));
-        const results = (data.results || []).filter(
-          (item) => item.media_type === "movie" || item.media_type === "tv"
-        );
-        if (results.length > 0) {
-          if (proxy) activeProxyUrl = proxy;
-          return results;
+  if (proxyList.length > 0) {
+    const candidates = [activeProxyUrl || proxyList[0], ...proxyList.filter((p) => p !== activeProxyUrl)];
+    for (const proxy of candidates) {
+      try {
+        const res = await fetch(url, {
+          dispatcher: new ProxyAgent(proxy),
+          headers: { "User-Agent": "Mozilla/5.0" },
+          signal: AbortSignal.timeout(4000),
+        });
+        if (res && res.ok) {
+          const data = await res.json().catch(() => ({}));
+          const results = (data.results || []).filter(
+            (item) => item.media_type === "movie" || item.media_type === "tv"
+          );
+          if (results.length > 0) {
+            activeProxyUrl = proxy;
+            return results;
+          }
         }
-      }
-    } catch (_) {}
+      } catch (_) {}
+    }
   }
+
+  // 3. Fallback: Standard direct fetch
+  try {
+    const res = await fetch(url, {
+      headers: { "User-Agent": "Mozilla/5.0" },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (res && res.ok) {
+      const data = await res.json().catch(() => ({}));
+      return (data.results || []).filter(
+        (item) => item.media_type === "movie" || item.media_type === "tv"
+      );
+    }
+  } catch (_) {}
 
   return [];
 }
